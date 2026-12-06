@@ -1,0 +1,451 @@
+esphome:
+  name: dog-feed-button
+  friendly_name: Dog Feed Button
+  comment: "Wemos D1 Mini (ESP8266) dog feeding tracker synced with Home Assistant"
+  project:
+    name: jukkapirinen.dog-feed-button
+    version: "1.0.1"
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: sync_outputs
+
+dashboard_import:
+  package_import_url: github://jukkapirinen/esphome-dog-feed-button/dog-feed-button.yaml@main
+
+esp8266:
+  board: d1_mini
+  restore_from_flash: true
+
+# Commit feed state changes to flash within 1s (default on ESP8266 is 60s)
+preferences:
+  flash_write_interval: 1s
+
+# Enable logging
+logger:
+
+# Native Home Assistant API — auto-discovered by Home Assistant (or added by IP across VLANs)
+api:
+
+# Wireless OTA updates (id: ota_esphome lets your ESPHome Builder config use `!extend ota_esphome` for ota_password)
+ota:
+  - platform: esphome
+    id: ota_esphome
+
+# Fallback setup AP — your ESPHome Builder config supplies `wifi: ssid: !secret wifi_ssid_iot` etc.
+wifi:
+  ap:
+    ssid: "Dog Feed Button Setup"
+
+captive_portal:
+
+improv_serial:
+
+# Local state (backed up to flash for offline resilience, automatically synced from HA on connect)
+globals:
+  - id: morning_fed_state
+    type: bool
+    restore_value: true
+    initial_value: "false"
+  - id: evening_fed_state
+    type: bool
+    restore_value: true
+    initial_value: "false"
+  - id: last_fed_yday
+    type: int
+    restore_value: true
+    initial_value: "-1"
+  - id: last_fed_hour
+    type: int
+    restore_value: true
+    initial_value: "-1"
+  - id: last_fed_minute
+    type: int
+    restore_value: true
+    initial_value: "-1"
+  - id: reminder_state
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: blink_phase
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+# Time sync (SNTP with EET/EEST DST rules — also catches power cuts across midnight)
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: "EET-2EEST,M3.5.0/3,M10.5.0/4"
+    on_time_sync:
+      - lambda: |-
+          auto now = id(sntp_time).now();
+          if (now.is_valid() && id(last_fed_yday) != -1 && id(last_fed_yday) != now.day_of_year) {
+            id(morning_fed_state) = false;
+            id(evening_fed_state) = false;
+            id(reminder_state) = false;
+            id(last_fed_yday) = -1;
+            id(last_fed_hour) = -1;
+            id(last_fed_minute) = -1;
+          }
+      - script.execute: sync_outputs
+    on_time:
+      - seconds: 0
+        minutes: 0
+        hours: 0
+        then:
+          - script.execute: reset_all
+
+# Hardware LED outputs
+# LED 1 (Morning / Bottom): GPIO12 (D6), active HIGH
+# LED 2 (Evening / Top):    GPIO13 (D7), active HIGH
+output:
+  - platform: gpio
+    id: led_morning_out
+    pin: GPIO12
+  - platform: gpio
+    id: led_evening_out
+    pin: GPIO13
+
+# Physical pushbutton + Home Assistant authoritative state sync
+# Button: GPIO14 (D5), external pull-down resistor, active HIGH when pressed
+binary_sensor:
+  - platform: gpio
+    id: feed_button
+    name: "Physical Button"
+    pin:
+      number: GPIO14
+      mode:
+        input: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+    on_click:
+      # Short press: advance feeding state (Morning -> Evening)
+      - min_length: 30ms
+        max_length: 1900ms
+        then:
+          - script.execute: handle_short_press
+    on_press:
+      # Start continuous 2s hold timer to reset both feeds
+      - script.execute: long_press_reset_timer
+    on_release:
+      - script.stop: long_press_reset_timer
+
+  # Authoritative state from Home Assistant (synced immediately on boot/reconnect after power cuts)
+  - platform: homeassistant
+    id: ha_morning_fed
+    entity_id: input_boolean.dog_fed_morning
+    internal: true
+    on_state:
+      - lambda: |-
+          bool was_off = !id(morning_fed_state);
+          id(morning_fed_state) = x;
+          if (x) {
+            id(reminder_state) = false;
+            auto now = id(sntp_time).now();
+            if (now.is_valid()) {
+              id(last_fed_yday) = now.day_of_year;
+              if (was_off || id(last_fed_hour) < 0) {
+                id(last_fed_hour) = now.hour;
+                id(last_fed_minute) = now.minute;
+              }
+            }
+          } else if (!id(evening_fed_state)) {
+            id(last_fed_hour) = -1;
+            id(last_fed_minute) = -1;
+          }
+      - script.execute: sync_outputs
+
+  - platform: homeassistant
+    id: ha_evening_fed
+    entity_id: input_boolean.dog_fed_evening
+    internal: true
+    on_state:
+      - lambda: |-
+          bool was_off = !id(evening_fed_state);
+          id(evening_fed_state) = x;
+          if (x) {
+            id(reminder_state) = false;
+            auto now = id(sntp_time).now();
+            if (now.is_valid()) {
+              id(last_fed_yday) = now.day_of_year;
+              if (was_off || id(last_fed_hour) < 0) {
+                id(last_fed_hour) = now.hour;
+                id(last_fed_minute) = now.minute;
+              }
+            }
+          } else if (!id(morning_fed_state)) {
+            id(last_fed_hour) = -1;
+            id(last_fed_minute) = -1;
+          }
+      - script.execute: sync_outputs
+
+  - platform: homeassistant
+    id: ha_reminder_active
+    entity_id: input_boolean.dog_feed_reminder
+    internal: true
+    on_state:
+      - lambda: |-
+          id(reminder_state) = x && (!id(morning_fed_state) || !id(evening_fed_state));
+      - script.execute: sync_outputs
+
+# Home Assistant controllable switches (synced both ways with physical button, LEDs & HA helpers)
+switch:
+  - platform: template
+    id: morning_fed
+    name: "Morning Fed"
+    icon: "mdi:weather-sunset-up"
+    restore_mode: DISABLED
+    lambda: |-
+      return id(morning_fed_state);
+    turn_on_action:
+      - lambda: |-
+          id(morning_fed_state) = true;
+          id(reminder_state) = false;
+      - script.execute: record_last_fed
+      - script.execute: sync_outputs
+      - if:
+          condition:
+            api.connected:
+          then:
+            - homeassistant.action:
+                action: input_boolean.turn_on
+                data:
+                  entity_id: input_boolean.dog_fed_morning
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_feed_reminder
+    turn_off_action:
+      - lambda: |-
+          id(morning_fed_state) = false;
+      - script.execute: sync_outputs
+      - if:
+          condition:
+            api.connected:
+          then:
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_fed_morning
+
+  - platform: template
+    id: evening_fed
+    name: "Evening Fed"
+    icon: "mdi:weather-night"
+    restore_mode: DISABLED
+    lambda: |-
+      return id(evening_fed_state);
+    turn_on_action:
+      - lambda: |-
+          id(evening_fed_state) = true;
+          id(reminder_state) = false;
+      - script.execute: record_last_fed
+      - script.execute: sync_outputs
+      - if:
+          condition:
+            api.connected:
+          then:
+            - homeassistant.action:
+                action: input_boolean.turn_on
+                data:
+                  entity_id: input_boolean.dog_fed_evening
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_feed_reminder
+    turn_off_action:
+      - lambda: |-
+          id(evening_fed_state) = false;
+      - script.execute: sync_outputs
+      - if:
+          condition:
+            api.connected:
+          then:
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_fed_evening
+
+  - platform: template
+    id: reminder_active
+    name: "Reminder Active"
+    icon: "mdi:bell-ring"
+    restore_mode: DISABLED
+    lambda: |-
+      return id(reminder_state);
+    turn_on_action:
+      - lambda: |-
+          // Only activate visual reminder if at least one meal is still unfed
+          if (!id(morning_fed_state) || !id(evening_fed_state)) {
+            id(reminder_state) = true;
+          }
+      - script.execute: sync_outputs
+      - if:
+          condition:
+            and:
+              - api.connected:
+              - lambda: "return id(reminder_state);"
+          then:
+            - homeassistant.action:
+                action: input_boolean.turn_on
+                data:
+                  entity_id: input_boolean.dog_feed_reminder
+    turn_off_action:
+      - lambda: |-
+          id(reminder_state) = false;
+      - script.execute: sync_outputs
+      - if:
+          condition:
+            api.connected:
+          then:
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_feed_reminder
+
+# Home Assistant Reset button
+button:
+  - platform: template
+    id: reset_today_btn
+    name: "Reset Today"
+    icon: "mdi:restart"
+    on_press:
+      - script.execute: reset_all
+
+# Sensors for Home Assistant dashboards & automations
+sensor:
+  - platform: template
+    id: feed_count
+    name: "Feed Count"
+    icon: "mdi:bowl-mix"
+    accuracy_decimals: 0
+    state_class: measurement
+    update_interval: never
+
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    update_interval: 60s
+
+text_sensor:
+  - platform: template
+    id: feeding_status
+    name: "Feeding Status"
+    icon: "mdi:dog"
+    update_interval: never
+
+  - platform: template
+    id: last_fed_time
+    name: "Last Fed"
+    icon: "mdi:clock-check-outline"
+    update_interval: never
+
+# Blink next unlit LED every 600ms while Reminder Active is ON
+interval:
+  - interval: 600ms
+    then:
+      - lambda: |-
+          if (id(reminder_state)) {
+            id(blink_phase) = !id(blink_phase);
+            if (!id(morning_fed_state)) {
+              id(led_morning_out).set_state(id(blink_phase));
+              id(led_evening_out).set_state(id(evening_fed_state));
+            } else if (!id(evening_fed_state)) {
+              id(led_morning_out).set_state(true);
+              id(led_evening_out).set_state(id(blink_phase));
+            } else {
+              id(reminder_state) = false;
+              id(led_morning_out).set_state(true);
+              id(led_evening_out).set_state(true);
+            }
+          }
+
+# Internal helper scripts
+script:
+  - id: long_press_reset_timer
+    mode: restart
+    then:
+      - delay: 2s
+      - if:
+          condition:
+            binary_sensor.is_on: feed_button
+          then:
+            - script.execute: reset_all
+
+  - id: handle_short_press
+    then:
+      - lambda: |-
+          if (!id(morning_fed_state)) {
+            id(morning_fed).turn_on();
+          } else if (!id(evening_fed_state)) {
+            id(evening_fed).turn_on();
+          }
+
+  - id: reset_all
+    then:
+      - lambda: |-
+          id(morning_fed_state) = false;
+          id(evening_fed_state) = false;
+          id(reminder_state) = false;
+          id(last_fed_yday) = -1;
+          id(last_fed_hour) = -1;
+          id(last_fed_minute) = -1;
+      - script.execute: sync_outputs
+      - if:
+          condition:
+            api.connected:
+          then:
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_fed_morning
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_fed_evening
+            - homeassistant.action:
+                action: input_boolean.turn_off
+                data:
+                  entity_id: input_boolean.dog_feed_reminder
+
+  - id: record_last_fed
+    then:
+      - lambda: |-
+          auto now = id(sntp_time).now();
+          if (now.is_valid()) {
+            id(last_fed_yday) = now.day_of_year;
+            id(last_fed_hour) = now.hour;
+            id(last_fed_minute) = now.minute;
+          }
+
+  - id: sync_outputs
+    then:
+      - lambda: |-
+          if (!id(reminder_state)) {
+            id(led_morning_out).set_state(id(morning_fed_state));
+            id(led_evening_out).set_state(id(evening_fed_state));
+          }
+          id(morning_fed).publish_state(id(morning_fed_state));
+          id(evening_fed).publish_state(id(evening_fed_state));
+          id(reminder_active).publish_state(id(reminder_state));
+
+          int count = (id(morning_fed_state) ? 1 : 0) + (id(evening_fed_state) ? 1 : 0);
+          id(feed_count).publish_state(count);
+
+          if (id(morning_fed_state) && id(evening_fed_state)) {
+            id(feeding_status).publish_state("Fed twice");
+          } else if (id(morning_fed_state)) {
+            id(feeding_status).publish_state("Morning fed");
+          } else if (id(evening_fed_state)) {
+            id(feeding_status).publish_state("Evening fed");
+          } else {
+            id(feeding_status).publish_state("Not fed");
+          }
+          if (id(last_fed_hour) >= 0 && id(last_fed_minute) >= 0) {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%02d:%02d", id(last_fed_hour), id(last_fed_minute));
+            id(last_fed_time).publish_state(buf);
+          } else {
+            id(last_fed_time).publish_state("Not today");
+          }

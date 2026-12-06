@@ -1,0 +1,188 @@
+blueprint:
+  name: Dog Feed Button - Reminders & Midnight Reset
+  description: >
+    Manages midnight reset, morning & evening LED blink reminders, and actionable
+    mobile notifications for the ESPHome Dog Feed Button — all configurable from
+    the Home Assistant UI.
+  domain: automation
+  source_url: https://github.com/jukkapirinen/esphome-dog-feed-button/blob/main/dog-feed-reminder-blueprint.yaml
+  input:
+    dog_name:
+      name: Dog Name
+      description: Used in mobile reminder notifications (e.g. "Buddy").
+      default: "Dog"
+      selector:
+        text: {}
+    notify_devices:
+      name: Mobile Phones to Notify
+      description: Select one or more phones with the Home Assistant Companion App.
+      default: []
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+          multiple: true
+    morning_fed_entity:
+      name: Morning Fed Helper
+      description: Toggle helper tracking morning feeding.
+      default: input_boolean.dog_fed_morning
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    evening_fed_entity:
+      name: Evening Fed Helper
+      description: Toggle helper tracking evening feeding.
+      default: input_boolean.dog_fed_evening
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    reminder_entity:
+      name: LED Reminder Blink Helper
+      description: Toggle helper that triggers LED blinking on the Dog Feed Button.
+      default: input_boolean.dog_feed_reminder
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+    morning_reminder_time:
+      name: Morning Reminder Time
+      description: Time helper for the morning reminder (default 09:00).
+      default: input_datetime.dog_feed_morning_reminder_time
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    evening_reminder_time:
+      name: Evening Reminder Time
+      description: Time helper for the evening reminder (default 18:00).
+      default: input_datetime.dog_feed_evening_reminder_time
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    enable_midnight_reset:
+      name: Enable Midnight Reset (00:00)
+      description: Automatically reset both feeding states and reminder at 00:00 local time.
+      default: true
+      selector:
+        boolean: {}
+
+mode: parallel
+max: 5
+
+variables:
+  dog_name: !input dog_name
+  notify_devices: !input notify_devices
+  morning_fed_entity: !input morning_fed_entity
+  evening_fed_entity: !input evening_fed_entity
+  reminder_entity: !input reminder_entity
+  enable_midnight_reset: !input enable_midnight_reset
+
+triggers:
+  - trigger: time
+    at: "00:00:00"
+    id: midnight
+  - trigger: time
+    at: !input morning_reminder_time
+    id: morning_reminder
+  - trigger: time
+    at: !input evening_reminder_time
+    id: evening_reminder
+  - trigger: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: "DOG_FED_MORNING"
+    id: action_morning_fed
+  - trigger: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: "DOG_FED_EVENING"
+    id: action_evening_fed
+
+actions:
+  - choose:
+      # 1. Midnight Reset
+      - conditions:
+          - condition: trigger
+            id: midnight
+          - condition: template
+            value_template: "{{ enable_midnight_reset }}"
+        sequence:
+          - action: input_boolean.turn_off
+            target:
+              entity_id:
+                - "{{ morning_fed_entity }}"
+                - "{{ evening_fed_entity }}"
+                - "{{ reminder_entity }}"
+
+      # 2. Morning Reminder (LED blink + actionable mobile notification)
+      - conditions:
+          - condition: trigger
+            id: morning_reminder
+          - condition: template
+            value_template: "{{ is_state(morning_fed_entity, 'off') }}"
+        sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: "{{ reminder_entity }}"
+          - repeat:
+              for_each: "{{ notify_devices }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  data:
+                    title: "{{ dog_name }} Feeding Reminder"
+                    message: "Morning feed hasn't been marked yet!"
+                    data:
+                      tag: "dog-feed-reminder"
+                      actions:
+                        - action: "DOG_FED_MORNING"
+                          title: "Mark Morning Fed"
+
+      # 3. Evening Reminder (LED blink + actionable mobile notification)
+      - conditions:
+          - condition: trigger
+            id: evening_reminder
+          - condition: template
+            value_template: "{{ is_state(evening_fed_entity, 'off') }}"
+        sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: "{{ reminder_entity }}"
+          - repeat:
+              for_each: "{{ notify_devices }}"
+              sequence:
+                - action: "notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}"
+                  data:
+                    title: "{{ dog_name }} Feeding Reminder"
+                    message: "Evening feed hasn't been marked yet!"
+                    data:
+                      tag: "dog-feed-reminder"
+                      actions:
+                        - action: "DOG_FED_EVENING"
+                          title: "Mark Evening Fed"
+
+      # 4. Actionable Mobile Notification -> Mark Morning Fed
+      - conditions:
+          - condition: trigger
+            id: action_morning_fed
+        sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: "{{ morning_fed_entity }}"
+          - action: input_boolean.turn_off
+            target:
+              entity_id: "{{ reminder_entity }}"
+
+      # 5. Actionable Mobile Notification -> Mark Evening Fed
+      - conditions:
+          - condition: trigger
+            id: action_evening_fed
+        sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: "{{ evening_fed_entity }}"
+          - action: input_boolean.turn_off
+            target:
+              entity_id: "{{ reminder_entity }}"

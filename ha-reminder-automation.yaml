@@ -1,0 +1,66 @@
+# Home Assistant Helpers Package for Dog Feed Button
+#
+# Pair this with the UI-configurable Automation Blueprint:
+#   https://github.com/jukkapirinen/esphome-dog-feed-button/blob/main/dog-feed-reminder-blueprint.yaml
+#
+# How to use:
+#   Drop this file into /config/packages/dog_feed.yaml
+#   (with `packages: !include_dir_named packages` under `homeassistant:` in configuration.yaml)
+#   and restart Home Assistant.
+#
+# Important: In Home Assistant -> Settings -> Devices & Services -> ESPHome ->
+#   Dog Feed Button -> Configure -> enable "Allow the device to perform Home Assistant actions".
+
+input_boolean:
+  dog_fed_morning:
+    name: Dog Fed Morning
+    icon: mdi:weather-sunset-up
+  dog_fed_evening:
+    name: Dog Fed Evening
+    icon: mdi:weather-night
+  dog_feed_reminder:
+    name: Dog Feed Reminder
+    icon: mdi:bell-ring
+
+# Editable reminder times (change anytime directly from your Home Assistant dashboard)
+input_datetime:
+  dog_feed_morning_reminder_time:
+    name: Morning Reminder Time
+    has_date: false
+    has_time: true
+    initial: "09:00"
+    icon: mdi:clock-alert-outline
+  dog_feed_evening_reminder_time:
+    name: Evening Reminder Time
+    has_date: false
+    has_time: true
+    initial: "18:00"
+    icon: mdi:clock-alert-outline
+
+# ------------------------------------------------------------------------------
+# Lovelace Dashboard Card (Edit Dashboard -> + Add Card -> Manual)
+# Note: If you assigned the device to an Area in Home Assistant (e.g. "Kitchen"),
+# Home Assistant may prefix the ESPHome entity IDs with your area slug
+# (e.g. `sensor.kitchen_dog_feed_button_feeding_status`). You can also pick
+# those 3 entities directly from the visual dropdown in the card UI.
+# ------------------------------------------------------------------------------
+# type: entities
+# title: Dog Feeding
+# show_header_toggle: false
+# entities:
+#   - entity: sensor.dog_feed_button_feeding_status      # or sensor.<area>_dog_feed_button_feeding_status
+#     name: Status
+#   - entity: sensor.dog_feed_button_last_fed            # or sensor.<area>_dog_feed_button_last_fed
+#     name: Last Fed
+#   - entity: input_boolean.dog_fed_morning
+#     name: Morning Fed
+#   - entity: input_boolean.dog_fed_evening
+#     name: Evening Fed
+#   - entity: input_boolean.dog_feed_reminder
+#     name: LED Reminder Blink
+#   - entity: input_datetime.dog_feed_morning_reminder_time
+#     name: Morning Reminder Time
+#   - entity: input_datetime.dog_feed_evening_reminder_time
+#     name: Evening Reminder Time
+#   - entity: button.dog_feed_button_reset_today         # or button.<area>_dog_feed_button_reset_today
+#     name: Reset Today
